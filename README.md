@@ -4,7 +4,7 @@ Oracle Cloud's **Always Free ARM instance** (`VM.Standard.A1.Flex`, up to 2 OCPU
 is often unavailable in popular regions such as Mumbai, Hyderabad, Frankfurt or Ashburn,
 failing with **"Out of host capacity"**.
 
-This project runs on **GitHub Actions** every 15 minutes, retries the launch about once a
+This project runs on **GitHub Actions** every 30 minutes, retries the launch about once a
 minute, and as soon as Oracle has capacity it creates the instance and **emails you** the
 details. After success the workflow **disables itself**.
 
@@ -93,7 +93,8 @@ Optional **Variables** (same page, *Variables* tab). These are not secret and ar
 [10:01:13] Region ap-mumbai-1 | VM.Standard.A1.Flex | trying: 2 OCPU/12 GB, 1 OCPU/6 GB
 [10:01:14] #1 2 OCPU/12 GB: out of capacity
 ```
-After that the schedule keeps it running. When you get the email, connect with:
+After that the schedule retries every 30 minutes. GitHub scheduled runs are best-effort, so
+they may start late or occasionally be skipped. When you get the email, connect with:
 ```bash
 ssh -i oci_ssh ubuntu@<PUBLIC_IP>
 ```

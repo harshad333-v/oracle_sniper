@@ -7,8 +7,8 @@ name: OCI A1 Sniper
 
 on:
   schedule:
-    # Every 15 min. GitHub cron is best-effort and can start a few minutes late.
-    - cron: "*/15 * * * *"
+    # Every 30 min, offset from common schedule boundaries. GitHub cron is best-effort.
+    - cron: "7,37 * * * *"
   workflow_dispatch:
 
 permissions:
