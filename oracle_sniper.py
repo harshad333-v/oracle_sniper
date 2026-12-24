@@ -150,28 +150,55 @@ def set_github_output(key, value):
             fh.write(f"{key}={value}\n")
 
 
-def send_email(subject, body):
-    if not (SMTP_USER and SMTP_PASS and EMAIL_TO):
-        log("Email not configured (SMTP_USER / SMTP_PASS / EMAIL_TO) - skipping email.")
+def send_telegram(subject, body):
+    token = env("TELEGRAM_BOT_TOKEN")
+    chat_id = env("TELEGRAM_CHAT_ID")
+    if not (token and chat_id):
+        log("Telegram not configured - skipping Telegram notification.")
         return
-    msg = EmailMessage()
-    msg["Subject"] = subject
-    msg["From"] = SMTP_USER
-    msg["To"] = EMAIL_TO
-    msg.set_content(body)
+    # Send account-specific instance details only to the explicitly configured chat.
+    from urllib.parse import urlencode
+    from urllib.request import Request, urlopen
+    payload = urlencode({"chat_id": chat_id, "text": f"{subject}\\n\\n{body}"}).encode()
+    request = Request(
+        f"https://api.telegram.org/bot{token}/sendMessage",
+        data=payload,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
     try:
-        if SMTP_PORT == 465:
-            with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=30) as s:
-                s.login(SMTP_USER, SMTP_PASS)
-                s.send_message(msg)
-        else:
-            with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=30) as s:
-                s.starttls()
-                s.login(SMTP_USER, SMTP_PASS)
-                s.send_message(msg)
-        log("Email sent.")
-    except Exception as exc:  # never let email failure hide a created instance
-        log(f"Email failed: {type(exc).__name__}: {exc}")
+        with urlopen(request, timeout=20) as response:
+            if response.status != 200:
+                raise RuntimeError(f"Telegram HTTP status {response.status}")
+        log("Telegram notification sent.")
+    except Exception as exc:
+        # Do not print the request URL: it contains the bot token.
+        log(f"Telegram notification failed: {type(exc).__name__}")
+
+
+def send_email(subject, body):
+    if SMTP_USER and SMTP_PASS and EMAIL_TO:
+        msg = EmailMessage()
+        msg["Subject"] = subject
+        msg["From"] = SMTP_USER
+        msg["To"] = EMAIL_TO
+        msg.set_content(body)
+        try:
+            if SMTP_PORT == 465:
+                with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=30) as smtp:
+                    smtp.login(SMTP_USER, SMTP_PASS)
+                    smtp.send_message(msg)
+            else:
+                with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=30) as smtp:
+                    smtp.starttls()
+                    smtp.login(SMTP_USER, SMTP_PASS)
+                    smtp.send_message(msg)
+            log("Email sent.")
+        except Exception as exc:  # never let notification failure hide a created instance
+            log(f"Email failed: {type(exc).__name__}: {exc}")
+    else:
+        log("Email not configured - skipping email notification.")
+    send_telegram(subject, body)
 
 
 def is_capacity_error(err):
