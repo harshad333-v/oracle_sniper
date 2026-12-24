@@ -111,7 +111,7 @@ if "PRIVATE KEY" in SSH_PUBLIC_KEY or not SSH_PUBLIC_KEY.startswith(("ssh-", "ec
     fail("SSH_PUBLIC_KEY must be the contents of your .pub file (starts with 'ssh-rsa'). "
          "It looks like a private key was pasted - never use the private key here.")
 
-SUBNET_OCID = env("OCI_SUBNET_OCID")                  # auto-detected if empty
+# Reuse the already-verified hermes-vcn public subnet unless explicitly overridden.\nSUBNET_OCID = env(\n    "OCI_SUBNET_OCID",\n    "ocid1.subnet.oc1.ap-mumbai-1.aaaaaaaamhgjdpiy4uz3hi7ndqyri5vb26avvb6uc442joiu2bnspicifhra",\n)
 IMAGE_OCID = env("OCI_IMAGE_OCID")                    # auto-detected if empty
 AVAILABILITY_DOMAIN = env("OCI_AVAILABILITY_DOMAIN")  # auto-detected if empty
 
