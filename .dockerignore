@@ -1,0 +1,16 @@
+.git
+.github
+.env
+.env.*
+*.pem
+*.key
+*.ppk
+oci_api_key*
+oci_ssh*
+.oci
+__pycache__
+*.pyc
+venv
+.venv
+.idea
+.vscode
