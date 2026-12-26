@@ -163,7 +163,7 @@ def send_telegram(subject, body):
     # Send account-specific instance details only to the explicitly configured chat.
     from urllib.parse import urlencode
     from urllib.request import Request, urlopen
-    payload = urlencode({"chat_id": chat_id, "text": f"{subject}\\n\\n{body}"}).encode()
+    payload = urlencode({"chat_id": chat_id, "text": f"{subject}\n\n{body}"}).encode()
     request = Request(
         f"https://api.telegram.org/bot{token}/sendMessage",
         data=payload,
