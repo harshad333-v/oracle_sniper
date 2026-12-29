@@ -161,6 +161,8 @@ def send_telegram(subject, body):
         log("Telegram not configured - skipping Telegram notification.")
         return False
     # Send account-specific instance details only to the explicitly configured chat.
+    import json
+    from urllib.error import HTTPError
     from urllib.parse import urlencode
     from urllib.request import Request, urlopen
     payload = urlencode({"chat_id": chat_id, "text": f"{subject}\n\n{body}"}).encode()
@@ -177,8 +179,17 @@ def send_telegram(subject, body):
         log("Telegram notification sent.")
         return True
     except Exception as exc:
-        # Do not print the request URL: it contains the bot token.
-        log(f"Telegram notification failed: {type(exc).__name__}")
+        # Never print the request URL or token. Telegram's response description
+        # is safe to log and distinguishes invalid credentials from chat errors.
+        if isinstance(exc, HTTPError):
+            try:
+                response_data = json.loads(exc.read().decode("utf-8", errors="replace"))
+                description = response_data.get("description", "No description returned")
+            except Exception:
+                description = "Could not read Telegram error response"
+            log(f"Telegram notification failed: HTTP {exc.code}: {description}")
+        else:
+            log(f"Telegram notification failed: {type(exc).__name__}")
         return False
 
 
