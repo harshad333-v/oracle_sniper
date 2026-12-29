@@ -37,6 +37,12 @@ def main():
         print("Another oracle_sniper worker already holds the lock; exiting.", flush=True)
         return 1
 
+    if os.getenv("TELEGRAM_TEST_ONLY", "false").strip().lower() in ("1", "true", "yes", "on"):
+        print("Telegram-only test mode enabled; OCI launcher will not run.", flush=True)
+        result = subprocess.run([sys.executable, "oracle_sniper.py", "--test-telegram"], check=False)
+        print(f"Telegram-only test finished with exit code {result.returncode}.", flush=True)
+        return result.returncode
+
     run_minutes = os.getenv("RUN_MINUTES", "4")
     retry_seconds = os.getenv("RETRY_INTERVAL_SECONDS", "60")
     cooldown = int(os.getenv("COOLDOWN_SECONDS", "60"))
