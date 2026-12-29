@@ -159,7 +159,7 @@ def send_telegram(subject, body):
     chat_id = env("TELEGRAM_CHAT_ID")
     if not (token and chat_id):
         log("Telegram not configured - skipping Telegram notification.")
-        return
+        return False
     # Send account-specific instance details only to the explicitly configured chat.
     from urllib.parse import urlencode
     from urllib.request import Request, urlopen
@@ -175,9 +175,11 @@ def send_telegram(subject, body):
             if response.status != 200:
                 raise RuntimeError(f"Telegram HTTP status {response.status}")
         log("Telegram notification sent.")
+        return True
     except Exception as exc:
         # Do not print the request URL: it contains the bot token.
         log(f"Telegram notification failed: {type(exc).__name__}")
+        return False
 
 
 def send_email(subject, body):
@@ -421,10 +423,11 @@ def main():
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--test-telegram"]:
-        send_telegram(
+        ok = send_telegram(
             "Oracle Sniper — Telegram test",
             "Telegram notification test successful. This was a test only; no OCI instance launch was attempted.",
         )
+        raise SystemExit(0 if ok else 1)
     elif sys.argv[1:]:
         print("Usage: python oracle_sniper.py [--test-telegram]", flush=True)
         raise SystemExit(2)
