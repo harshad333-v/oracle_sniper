@@ -420,4 +420,13 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--test-telegram"]:
+        send_telegram(
+            "Oracle Sniper — Telegram test",
+            "Telegram notification test successful. This was a test only; no OCI instance launch was attempted.",
+        )
+    elif sys.argv[1:]:
+        print("Usage: python oracle_sniper.py [--test-telegram]", flush=True)
+        raise SystemExit(2)
+    else:
+        main()
