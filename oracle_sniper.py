@@ -240,10 +240,10 @@ def maybe_send_progress(progress, latest_result):
     if now - progress["last_notice_at"] < PROGRESS_INTERVAL:
         return
     message = (
-        "Phoenix Oracle Sniper — 5-hour status\\n\\n"
-        "Server: Abhi tak nahi mila; capacity ke liye retry jaari hai.\\n"
-        f"Total launch attempts: {progress['attempts']}\\n"
-        f"Latest result: {latest_result}\\n"
+        "Phoenix Oracle Sniper — 1-hour status\n\n"
+        "Server: Abhi tak nahi mila; capacity ke liye retry jaari hai.\n"
+        f"Total launch attempts: {progress['attempts']}\n"
+        f"Latest result: {latest_result}\n"
         f"Region: {OCI_CONFIG['region']} | Shape: {SHAPE} (2 OCPU / 12 GB)"
     )
     if send_telegram("Phoenix Oracle Sniper — Server not found yet", message):
