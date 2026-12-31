@@ -289,14 +289,27 @@ def find_existing_instance(compute):
     return None
 
 
-def pick_availability_domain(identity):
-    if AVAILABILITY_DOMAIN:
-        return AVAILABILITY_DOMAIN
+def pick_availability_domains(identity):
+    """Return every configured/discovered Phoenix availability domain."""
+    configured = env("OCI_AVAILABILITY_DOMAINS")
+    if configured:
+        domains = [item.strip() for item in configured.split(",") if item.strip()]
+        if not domains:
+            fail("OCI_AVAILABILITY_DOMAINS is empty.")
+        return domains
+    # Legacy single-domain setting is intentionally supported, but remove it
+    # from Coolify to enable automatic attempts across all Phoenix ADs.
+    single = env("OCI_AVAILABILITY_DOMAIN")
+    if single:
+        return [single]
     ads = identity.list_availability_domains(compartment_id=TENANCY).data
     if not ads:
         fail("No availability domains found - check region / credentials.")
-    mask(ads[0].name)
-    return ads[0].name
+    domains = [ad.name for ad in ads]
+    for domain in domains:
+        mask(domain)
+    log(f"Discovered {len(domains)} availability domains; will try each.")
+    return domains
 
 
 def pick_subnet(network):
@@ -383,11 +396,11 @@ def run():
         set_github_output("done", "true")
         return
 
-    ad = pick_availability_domain(identity)
+    availability_domains = pick_availability_domains(identity)
     subnet_id = pick_subnet(network)
     image_id = pick_image(compute)
     sizes = ", ".join(f"{o:g} OCPU/{m:g} GB" for o, m in SHAPE_CONFIGS) if IS_FLEX else "fixed size"
-    log(f"Region {OCI_CONFIG['region']} | {SHAPE} | trying: {sizes}")
+    log(f"Region {OCI_CONFIG['region']} | {SHAPE} | ADs: {len(availability_domains)} | trying: {sizes}")
 
     deadline = time.time() + RUN_MINUTES * 60
     attempt = 0
@@ -398,83 +411,86 @@ def run():
         wait = RETRY_INTERVAL
         limit_hits = 0
 
-        for ocpus, mem in SHAPE_CONFIGS:
-            size = f"{ocpus:g} OCPU/{mem:g} GB" if IS_FLEX else "fixed size"
-            details = oci.core.models.LaunchInstanceDetails(
-                compartment_id=COMPARTMENT,
-                availability_domain=ad,
-                display_name=DISPLAY_NAME,
-                shape=SHAPE,
-                shape_config=oci.core.models.LaunchInstanceShapeConfigDetails(
-                    ocpus=ocpus, memory_in_gbs=mem
-                ) if IS_FLEX else None,
-                source_details=oci.core.models.InstanceSourceViaImageDetails(
-                    image_id=image_id, boot_volume_size_in_gbs=BOOT_VOLUME_GB
-                ),
-                create_vnic_details=oci.core.models.CreateVnicDetails(
-                    subnet_id=subnet_id, assign_public_ip=True
-                ),
-                metadata={"ssh_authorized_keys": SSH_PUBLIC_KEY},
-            )
-            record_launch_attempt(progress)
-            try:
-                inst = compute.launch_instance(details, retry_strategy=NO_RETRY).data
-            except oci.exceptions.ServiceError as err:
-                if is_capacity_error(err):
-                    log(f"#{attempt} {size}: out of capacity")
-                    latest_result = "Out of capacity"
-                    maybe_send_progress(progress, latest_result)
-                    time.sleep(3)
-                    continue
-                if err.status == 429:
-                    log(f"#{attempt} rate limited (429) - backing off")
-                    latest_result = "Rate limited (HTTP 429)"
-                    maybe_send_progress(progress, latest_result)
-                    wait = RETRY_INTERVAL * 3
-                    break
-                if err.code == "LimitExceeded" or "limit" in (err.message or "").lower():
-                    # Quota partly used elsewhere? A smaller size may still fit.
-                    log(f"#{attempt} {size}: service limit exceeded")
-                    latest_result = "OCI service limit exceeded"
-                    maybe_send_progress(progress, latest_result)
-                    limit_hits += 1
-                    if limit_hits == len(SHAPE_CONFIGS):
-                        send_email(
-                            "OCI sniper stopped: limit exceeded",
-                            f"Every size was refused with a limit error:\n{err.message}\n\n"
-                            "You probably already use your free A1 quota on another instance.",
-                        )
-                        set_github_output("done", "true")
-                        return
-                    continue
-                raise
+        for ad in availability_domains:
+            log(f"Trying availability domain: {ad}")
+            for ocpus, mem in SHAPE_CONFIGS:
+                size = f"{ocpus:g} OCPU/{mem:g} GB" if IS_FLEX else "fixed size"
+                details = oci.core.models.LaunchInstanceDetails(
+                    compartment_id=COMPARTMENT,
+                    availability_domain=ad,
+                    display_name=DISPLAY_NAME,
+                    shape=SHAPE,
+                    shape_config=oci.core.models.LaunchInstanceShapeConfigDetails(
+                        ocpus=ocpus, memory_in_gbs=mem
+                    ) if IS_FLEX else None,
+                    source_details=oci.core.models.InstanceSourceViaImageDetails(
+                        image_id=image_id, boot_volume_size_in_gbs=BOOT_VOLUME_GB
+                    ),
+                    create_vnic_details=oci.core.models.CreateVnicDetails(
+                        subnet_id=subnet_id, assign_public_ip=True
+                    ),
+                    metadata={"ssh_authorized_keys": SSH_PUBLIC_KEY},
+                )
+                record_launch_attempt(progress)
+                try:
+                    inst = compute.launch_instance(details, retry_strategy=NO_RETRY).data
+                except oci.exceptions.ServiceError as err:
+                    if is_capacity_error(err):
+                        log(f"#{attempt} {size}: out of capacity")
+                        latest_result = "Out of capacity"
+                        maybe_send_progress(progress, latest_result)
+                        time.sleep(3)
+                        continue
+                    if err.status == 429:
+                        log(f"#{attempt} rate limited (429) - backing off")
+                        latest_result = "Rate limited (HTTP 429)"
+                        maybe_send_progress(progress, latest_result)
+                        wait = RETRY_INTERVAL * 3
+                        break
+                    if err.code == "LimitExceeded" or "limit" in (err.message or "").lower():
+                        # Quota partly used elsewhere? A smaller size may still fit.
+                        log(f"#{attempt} {size}: service limit exceeded")
+                        latest_result = "OCI service limit exceeded"
+                        maybe_send_progress(progress, latest_result)
+                        limit_hits += 1
+                        if limit_hits == len(SHAPE_CONFIGS):
+                            send_email(
+                                "OCI sniper stopped: limit exceeded",
+                                f"Every size was refused with a limit error:\n{err.message}\n\n"
+                                "You probably already use your free A1 quota on another instance.",
+                            )
+                            set_github_output("done", "true")
+                            return
+                        continue
+                    raise
 
-            mask(inst.id)
-            log(f"Launch accepted with {size}! Waiting for RUNNING...")
-            state = wait_until_running(compute, inst.id)
-            if state in ("TERMINATED", "TERMINATING"):
-                log(f"Instance went to {state} (capacity reclaimed). Retrying.")
-                continue
+                mask(inst.id)
+                log(f"Launch accepted with {size}! Waiting for RUNNING...")
+                state = wait_until_running(compute, inst.id)
+                if state in ("TERMINATED", "TERMINATING"):
+                    log(f"Instance went to {state} (capacity reclaimed). Retrying.")
+                    continue
 
-            ip = public_ip_of(compute, network, inst.id)
-            mask(ip)
-            ip_text = ip or "(not assigned yet - check the console)"
-            log(f"SUCCESS: instance is {state}. Details sent by email (not logged).")
-            send_email(
-                "OCI instance created",
-                f"Your Oracle Cloud instance is ready.\n\n"
-                f"Name:      {DISPLAY_NAME}\n"
-                f"Shape:     {SHAPE} ({size} RAM)\n"
-                f"Region:    {OCI_CONFIG['region']}\n"
-                f"State:     {state}\n"
-                f"Public IP: {ip_text}\n"
-                f"OCID:      {inst.id}\n\n"
-                f"Connect:   ssh -i <your-private-key> ubuntu@{ip_text}\n"
-                f"(Oracle Linux images use the user 'opc' instead of 'ubuntu'.)\n\n"
-                f"The GitHub workflow will now disable itself.\n",
-            )
-            set_github_output("done", "true")
-            return
+                ip = public_ip_of(compute, network, inst.id)
+                mask(ip)
+                ip_text = ip or "(not assigned yet - check the console)"
+                log(f"SUCCESS: instance is {state}. Details sent by email (not logged).")
+                send_email(
+                    "OCI instance created",
+                    f"Your Oracle Cloud instance is ready.\n\n"
+                    f"Name:      {DISPLAY_NAME}\n"
+                    f"Shape:     {SHAPE} ({size} RAM)\n"
+                    f"Region:    {OCI_CONFIG['region']}\n"
+                    f"State:     {state}\n"
+                    f"Public IP: {ip_text}\n"
+                    f"OCID:      {inst.id}\n\n"
+                    f"Connect:   ssh -i <your-private-key> ubuntu@{ip_text}\n"
+                    f"(Oracle Linux images use the user 'opc' instead of 'ubuntu'.)\n\n"
+                    f"The GitHub workflow will now disable itself.\n",
+                )
+                set_github_output("done", "true")
+                return
+
 
         maybe_send_progress(progress, latest_result)
         if time.time() + wait > deadline:
