@@ -12,6 +12,7 @@ it logs goes through redact(), and the sensitive details are sent only by email.
 All configuration comes from environment variables (see README.md).
 """
 
+import json
 import os
 import re
 import smtplib
@@ -136,6 +137,8 @@ OS_NAME = env("OS_NAME", "Canonical Ubuntu")
 OS_VERSION = env("OS_VERSION", "24.04")
 
 RETRY_INTERVAL = int(env("RETRY_INTERVAL_SECONDS", "60"))
+PROGRESS_INTERVAL = int(env("PROGRESS_INTERVAL_SECONDS", "18000"))  # Telegram update every 5 hours
+PROGRESS_FILE = env("PROGRESS_FILE", "/data/oracle-sniper-progress.json")
 RUN_MINUTES = float(env("RUN_MINUTES", "25"))  # how long one run keeps trying
 
 SMTP_HOST = env("SMTP_HOST", "smtp.gmail.com")
@@ -196,6 +199,56 @@ def send_telegram(subject, body):
             log(f"Telegram notification failed: {type(exc).__name__}")
         return False
 
+
+
+def load_progress():
+    """Load cumulative launch-attempt count and Telegram reminder timestamp."""
+    try:
+        os.makedirs(os.path.dirname(PROGRESS_FILE) or ".", exist_ok=True)
+        with open(PROGRESS_FILE, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return {
+            "attempts": int(data.get("attempts", 0)),
+            "last_notice_at": float(data.get("last_notice_at", time.time())),
+        }
+    except FileNotFoundError:
+        return {"attempts": 0, "last_notice_at": time.time()}
+    except Exception as exc:
+        log(f"Progress state could not be read ({type(exc).__name__}); starting a fresh counter.")
+        return {"attempts": 0, "last_notice_at": time.time()}
+
+
+def save_progress(progress):
+    """Persist state so Coolify restarts do not reset the attempt counter."""
+    try:
+        temp_path = PROGRESS_FILE + ".tmp"
+        with open(temp_path, "w", encoding="utf-8") as fh:
+            json.dump(progress, fh)
+        os.replace(temp_path, PROGRESS_FILE)
+    except Exception as exc:
+        log(f"WARNING: Could not persist progress state ({type(exc).__name__}).")
+
+
+def record_launch_attempt(progress):
+    progress["attempts"] += 1
+    save_progress(progress)
+
+
+def maybe_send_progress(progress, latest_result):
+    """Send a Telegram heartbeat every configured interval while no VM exists."""
+    now = time.time()
+    if now - progress["last_notice_at"] < PROGRESS_INTERVAL:
+        return
+    message = (
+        "Phoenix Oracle Sniper — 5-hour status\\n\\n"
+        "Server: Abhi tak nahi mila; capacity ke liye retry jaari hai.\\n"
+        f"Total launch attempts: {progress['attempts']}\\n"
+        f"Latest result: {latest_result}\\n"
+        f"Region: {OCI_CONFIG['region']} | Shape: {SHAPE} (2 OCPU / 12 GB)"
+    )
+    if send_telegram("Phoenix Oracle Sniper — Server not found yet", message):
+        progress["last_notice_at"] = now
+        save_progress(progress)
 
 def send_email(subject, body):
     if SMTP_USER and SMTP_PASS and EMAIL_TO:
@@ -338,6 +391,8 @@ def run():
 
     deadline = time.time() + RUN_MINUTES * 60
     attempt = 0
+    progress = load_progress()
+    latest_result = "Waiting for first launch attempt"
     while True:
         attempt += 1
         wait = RETRY_INTERVAL
@@ -361,20 +416,27 @@ def run():
                 ),
                 metadata={"ssh_authorized_keys": SSH_PUBLIC_KEY},
             )
+            record_launch_attempt(progress)
             try:
                 inst = compute.launch_instance(details, retry_strategy=NO_RETRY).data
             except oci.exceptions.ServiceError as err:
                 if is_capacity_error(err):
                     log(f"#{attempt} {size}: out of capacity")
+                    latest_result = "Out of capacity"
+                    maybe_send_progress(progress, latest_result)
                     time.sleep(3)
                     continue
                 if err.status == 429:
                     log(f"#{attempt} rate limited (429) - backing off")
+                    latest_result = "Rate limited (HTTP 429)"
+                    maybe_send_progress(progress, latest_result)
                     wait = RETRY_INTERVAL * 3
                     break
                 if err.code == "LimitExceeded" or "limit" in (err.message or "").lower():
                     # Quota partly used elsewhere? A smaller size may still fit.
                     log(f"#{attempt} {size}: service limit exceeded")
+                    latest_result = "OCI service limit exceeded"
+                    maybe_send_progress(progress, latest_result)
                     limit_hits += 1
                     if limit_hits == len(SHAPE_CONFIGS):
                         send_email(
@@ -414,6 +476,7 @@ def run():
             set_github_output("done", "true")
             return
 
+        maybe_send_progress(progress, latest_result)
         if time.time() + wait > deadline:
             log(f"No capacity this run ({attempt} attempt(s)). Next scheduled run will retry.")
             return
