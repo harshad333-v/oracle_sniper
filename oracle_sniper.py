@@ -100,7 +100,7 @@ OCI_CONFIG = {
     "tenancy": TENANCY,
     "fingerprint": env("OCI_FINGERPRINT", required=True),
     "key_content": env("OCI_PRIVATE_KEY", required=True),
-    "region": env("OCI_REGION", "ap-mumbai-1"),
+    "region": env("OCI_REGION", "us-phoenix-1"),
 }
 if env("OCI_KEY_PASSPHRASE"):
     OCI_CONFIG["pass_phrase"] = env("OCI_KEY_PASSPHRASE")
@@ -111,23 +111,27 @@ if "PRIVATE KEY" in SSH_PUBLIC_KEY or not SSH_PUBLIC_KEY.startswith(("ssh-", "ec
     fail("SSH_PUBLIC_KEY must be the contents of your .pub file (starts with 'ssh-rsa'). "
          "It looks like a private key was pasted - never use the private key here.")
 
-# Reuse the already-verified hermes-vcn public subnet unless explicitly overridden.
+# Phoenix public subnet. Never fall back to a subnet from another region.
 SUBNET_OCID = env(
     "OCI_SUBNET_OCID",
-    "ocid1.subnet.oc1.ap-mumbai-1.aaaaaaaamhgjdpiy4uz3hi7ndqyri5vb26avvb6uc442joiu2bnspicifhra",
+    "ocid1.subnet.oc1.phx.aaaaaaaaj2rmndu7qnaowy47yri7vwro4fquo6sihby2chazvbsgsow7quya",
 )
+if OCI_CONFIG["region"] != "us-phoenix-1":
+    fail("Phoenix deployment requires OCI_REGION=us-phoenix-1.")
+if not SUBNET_OCID.startswith("ocid1.subnet.oc1.phx."):
+    fail("OCI_SUBNET_OCID must be a Phoenix-region subnet OCID.")
 IMAGE_OCID = env("OCI_IMAGE_OCID")                    # auto-detected if empty
 AVAILABILITY_DOMAIN = env("OCI_AVAILABILITY_DOMAIN")  # auto-detected if empty
 
-SHAPE = env("SHAPE", "VM.Standard.A1.Flex")
-# Tried in order on every attempt: biggest free size first, then smaller ones.
-SHAPE_CONFIGS = parse_shapes(env("SHAPE_CONFIGS", "2:12,1:6"))
+SHAPE = "VM.Standard.A1.Flex"
+# Phoenix policy: exactly 2 OCPU / 12 GB. No smaller or paid fallback.
+SHAPE_CONFIGS = [(2.0, 12.0)]
 # Fixed shapes (e.g. VM.Standard.E2.1.Micro) take no size; try them once per attempt.
 IS_FLEX = SHAPE.endswith(".Flex")
 if not IS_FLEX:
-    SHAPE_CONFIGS = [(0, 0)]
-BOOT_VOLUME_GB = int(env("BOOT_VOLUME_GB", "100"))
-DISPLAY_NAME = env("DISPLAY_NAME", "free-arm-server")
+    fail("Phoenix deployment only permits VM.Standard.A1.Flex.")
+BOOT_VOLUME_GB = 150
+DISPLAY_NAME = env("DISPLAY_NAME", "phoenix-free-arm-server")
 OS_NAME = env("OS_NAME", "Canonical Ubuntu")
 OS_VERSION = env("OS_VERSION", "24.04")
 
