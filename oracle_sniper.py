@@ -137,7 +137,7 @@ OS_NAME = env("OS_NAME", "Canonical Ubuntu")
 OS_VERSION = env("OS_VERSION", "24.04")
 
 RETRY_INTERVAL = int(env("RETRY_INTERVAL_SECONDS", "60"))
-PROGRESS_INTERVAL = int(env("PROGRESS_INTERVAL_SECONDS", "18000"))  # Telegram update every 5 hours
+PROGRESS_INTERVAL = int(env("PROGRESS_INTERVAL_SECONDS", "3600"))  # Telegram update every 1 hour
 PROGRESS_FILE = env("PROGRESS_FILE", "/data/oracle-sniper-progress.json")
 RUN_MINUTES = float(env("RUN_MINUTES", "25"))  # how long one run keeps trying
 
