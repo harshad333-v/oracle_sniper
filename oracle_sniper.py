@@ -12,6 +12,7 @@ it logs goes through redact(), and the sensitive details are sent only by email.
 All configuration comes from environment variables (see README.md).
 """
 
+import json
 import os
 import re
 import smtplib
@@ -141,6 +142,43 @@ SMTP_PASS = env("SMTP_PASS")
 EMAIL_TO = env("EMAIL_TO", SMTP_USER)
 
 NO_RETRY = oci.retry.NoneRetryStrategy()
+PROGRESS_FILE = env("PROGRESS_FILE", "/data/oracle-sniper-progress.json")
+
+
+def update_progress(**changes):
+    try:
+        data = {}
+        if os.path.exists(PROGRESS_FILE):
+            with open(PROGRESS_FILE, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        data.update(changes)
+        os.makedirs(os.path.dirname(PROGRESS_FILE) or ".", exist_ok=True)
+        temp_path = PROGRESS_FILE + ".tmp"
+        with open(temp_path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        os.replace(temp_path, PROGRESS_FILE)
+        return data
+    except Exception as exc:
+        log(f"Progress tracking update failed: {type(exc).__name__}")
+        return {}
+
+
+def record_launch_attempt(size):
+    data = {}
+    try:
+        if os.path.exists(PROGRESS_FILE):
+            with open(PROGRESS_FILE, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+    except Exception:
+        data = {}
+    attempts = int(data.get("attempts", 0)) + 1
+    update_progress(attempts=attempts, latest_status=f"Attempt #{attempts}: requesting {size}")
+    return attempts
+
+
+def record_progress_status(status):
+    update_progress(latest_status=status, last_update_epoch=int(time.time()))
+
 
 # --------------------------------------------------------------------------- #
 # Helpers
@@ -357,15 +395,18 @@ def run():
                 ),
                 metadata={"ssh_authorized_keys": SSH_PUBLIC_KEY},
             )
+            record_launch_attempt(size)
             try:
                 inst = compute.launch_instance(details, retry_strategy=NO_RETRY).data
             except oci.exceptions.ServiceError as err:
                 if is_capacity_error(err):
                     log(f"#{attempt} {size}: out of capacity")
+                    record_progress_status(f"Latest result: {size} — out of capacity; retrying")
                     time.sleep(3)
                     continue
                 if err.status == 429:
                     log(f"#{attempt} rate limited (429) - backing off")
+                    record_progress_status("Latest result: rate limited (429); backing off")
                     wait = RETRY_INTERVAL * 3
                     break
                 if err.code == "LimitExceeded" or "limit" in (err.message or "").lower():
@@ -385,6 +426,7 @@ def run():
 
             mask(inst.id)
             log(f"Launch accepted with {size}! Waiting for RUNNING...")
+            record_progress_status(f"Launch accepted with {size}; waiting for RUNNING")
             state = wait_until_running(compute, inst.id)
             if state in ("TERMINATED", "TERMINATING"):
                 log(f"Instance went to {state} (capacity reclaimed). Retrying.")
@@ -394,6 +436,7 @@ def run():
             mask(ip)
             ip_text = ip or "(not assigned yet - check the console)"
             log(f"SUCCESS: instance is {state}. Details sent by email (not logged).")
+            record_progress_status(f"SUCCESS: instance is {state}")
             send_email(
                 "OCI instance created",
                 f"Your Oracle Cloud instance is ready.\n\n"
@@ -412,6 +455,7 @@ def run():
 
         if time.time() + wait > deadline:
             log(f"No capacity this run ({attempt} attempt(s)). Next scheduled run will retry.")
+            record_progress_status("No capacity this run; next scheduled run will retry")
             return
         time.sleep(wait)
 
