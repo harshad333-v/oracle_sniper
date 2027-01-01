@@ -42,10 +42,10 @@ def send_hourly_progress(started_at):
     latest = progress.get("latest_status", "No launch result recorded yet")
     elapsed_hours = max(0, int((time.time() - started_at) // 3600))
     message = (
-        "Mumbai Oracle Sniper — 1-hour progress\\n\\n"
-        f"Elapsed: {elapsed_hours} hour(s)\\n"
-        f"Total launch attempts: {attempts}\\n"
-        f"Latest status: {latest}\\n"
+        "Mumbai Oracle Sniper — 1-hour progress\n\n"
+        f"Elapsed: {elapsed_hours} hour(s)\n"
+        f"Total launch attempts: {attempts}\n"
+        f"Latest status: {latest}\n"
         "Monitoring and retrying with the existing Mumbai configuration."
     )
     request = Request(
