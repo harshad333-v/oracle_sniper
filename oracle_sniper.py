@@ -14,6 +14,7 @@ All configuration comes from environment variables (see README.md).
 
 import json
 import os
+import random
 import re
 import smtplib
 import sys
@@ -113,16 +114,13 @@ if "PRIVATE KEY" in SSH_PUBLIC_KEY or not SSH_PUBLIC_KEY.startswith(("ssh-", "ec
          "It looks like a private key was pasted - never use the private key here.")
 
 # Reuse the already-verified hermes-vcn public subnet unless explicitly overridden.
-SUBNET_OCID = env(
-    "OCI_SUBNET_OCID",
-    "ocid1.subnet.oc1.ap-mumbai-1.aaaaaaaamhgjdpiy4uz3hi7ndqyri5vb26avvb6uc442joiu2bnspicifhra",
-)
+SUBNET_OCID = env("OCI_SUBNET_OCID")
 IMAGE_OCID = env("OCI_IMAGE_OCID")                    # auto-detected if empty
 AVAILABILITY_DOMAIN = env("OCI_AVAILABILITY_DOMAIN")  # auto-detected if empty
 
 SHAPE = env("SHAPE", "VM.Standard.A1.Flex")
 # Tried in order on every attempt: biggest free size first, then smaller ones.
-SHAPE_CONFIGS = parse_shapes(env("SHAPE_CONFIGS", "2:12,1:6"))
+SHAPE_CONFIGS = parse_shapes(env("SHAPE_CONFIGS", "2:12,2:6"))
 # Fixed shapes (e.g. VM.Standard.E2.1.Micro) take no size; try them once per attempt.
 IS_FLEX = SHAPE.endswith(".Flex")
 if not IS_FLEX:
@@ -359,26 +357,78 @@ def run():
     compute = oci.core.ComputeClient(OCI_CONFIG)
     network = oci.core.VirtualNetworkClient(OCI_CONFIG)
 
+    # Always Free A1 capacity is only available in the tenancy home region.
+    subscriptions = identity.list_region_subscriptions(TENANCY).data
+    home_region = next((r.region_name for r in subscriptions if r.is_home_region), None)
+    if not home_region:
+        fail("Could not verify tenancy home region; refusing to launch.")
+    if OCI_CONFIG["region"] != home_region:
+        fail(
+            f"Configured region {OCI_CONFIG['region']} is not tenancy home region "
+            f"{home_region}; refusing launch to protect Always Free-only policy."
+        )
+
     if find_existing_instance(compute):
         log("Instance already exists. Nothing to do.")
         set_github_output("done", "true")
         return
 
-    ad = pick_availability_domain(identity)
-    subnet_id = pick_subnet(network)
+    if not SUBNET_OCID:
+        fail("OCI_SUBNET_OCID must point to a subnet in the configured home region.")
+    subnet = network.get_subnet(SUBNET_OCID).data
+    if subnet.lifecycle_state != "AVAILABLE":
+        fail("Configured subnet is not AVAILABLE; refusing launch.")
+
+    ads = identity.list_availability_domains(compartment_id=TENANCY).data
+    if not ads:
+        fail("No availability domains found - check region / credentials.")
+    ad_names = [ad.name for ad in ads]
+    for name in ad_names:
+        mask(name)
+
     image_id = pick_image(compute)
     sizes = ", ".join(f"{o:g} OCPU/{m:g} GB" for o, m in SHAPE_CONFIGS) if IS_FLEX else "fixed size"
-    log(f"Region {OCI_CONFIG['region']} | {SHAPE} | trying: {sizes}")
+    log(
+        f"Home region {home_region} | {SHAPE} | sizes in priority order: {sizes} | "
+        f"Availability domains: {len(ad_names)}"
+    )
 
-    deadline = time.time() + RUN_MINUTES * 60
+    # Persist cooldown across worker subprocess restarts/cycles.
+    progress = {}
+    try:
+        with open(PROGRESS_FILE, "r", encoding="utf-8") as fh:
+            progress = json.load(fh)
+    except (OSError, ValueError, TypeError):
+        progress = {}
+    now = time.time()
+    next_allowed = float(progress.get("next_allowed_epoch", 0) or 0)
+    if next_allowed > now:
+        remaining = int(next_allowed - now)
+        log(f"Global launch cooldown active for another {remaining}s; making no OCI launch requests.")
+        return
+
+    last_429 = float(progress.get("last_429_epoch", 0) or 0)
+    rate_limit_count = int(progress.get("rate_limit_count", 0) or 0)
+    if last_429 and now - last_429 > 86400:
+        rate_limit_count = 0
+
+    # One controlled sweep: try the preferred size in every AD, then the
+    # fallback size in every AD. Never continue AD rotation after a 429.
     attempt = 0
-    while True:
-        attempt += 1
-        wait = RETRY_INTERVAL
-        limit_hits = 0
+    limit_errors = 0
+    capacity_errors = 0
+    rate_limited = False
+    last_launch_request = 0.0
 
-        for ocpus, mem in SHAPE_CONFIGS:
-            size = f"{ocpus:g} OCPU/{mem:g} GB" if IS_FLEX else "fixed size"
+    for ocpus, mem in SHAPE_CONFIGS:
+        size = f"{ocpus:g} OCPU/{mem:g} GB" if IS_FLEX else "fixed size"
+        for ad in ad_names:
+            attempt += 1
+            # Global pacing across all ADs and both sizes.
+            gap = 12 - (time.time() - last_launch_request)
+            if gap > 0:
+                time.sleep(gap)
+
             details = oci.core.models.LaunchInstanceDetails(
                 compartment_id=COMPARTMENT,
                 availability_domain=ad,
@@ -391,73 +441,110 @@ def run():
                     image_id=image_id, boot_volume_size_in_gbs=BOOT_VOLUME_GB
                 ),
                 create_vnic_details=oci.core.models.CreateVnicDetails(
-                    subnet_id=subnet_id, assign_public_ip=True
+                    subnet_id=SUBNET_OCID, assign_public_ip=True
                 ),
                 metadata={"ssh_authorized_keys": SSH_PUBLIC_KEY},
             )
-            record_launch_attempt(size)
+            record_launch_attempt(f"{size} in {ad}")
             try:
+                last_launch_request = time.time()
                 inst = compute.launch_instance(details, retry_strategy=NO_RETRY).data
             except oci.exceptions.ServiceError as err:
-                if is_capacity_error(err):
-                    log(f"#{attempt} {size}: out of capacity")
-                    record_progress_status(f"Latest result: {size} — out of capacity; retrying")
-                    time.sleep(3)
-                    continue
                 if err.status == 429:
-                    log(f"#{attempt} rate limited (429) - backing off")
-                    record_progress_status("Latest result: rate limited (429); backing off")
-                    wait = RETRY_INTERVAL * 3
+                    rate_limit_count += 1
+                    # 60s, 120s, 240s ... capped at 15m, plus jitter.
+                    base = min(60 * (2 ** min(rate_limit_count - 1, 4)), 900)
+                    delay = int(base + random.uniform(5, 35))
+                    next_epoch = int(time.time() + delay)
+                    update_progress(
+                        rate_limit_count=rate_limit_count,
+                        last_429_epoch=int(time.time()),
+                        next_allowed_epoch=next_epoch,
+                        latest_status=f"HTTP 429; global cooldown {delay}s; stopped AD sweep",
+                    )
+                    log(
+                        f"HTTP 429 on {size}; stopped all AD/size requests. "
+                        f"Global exponential cooldown: {delay}s."
+                    )
+                    rate_limited = True
                     break
+
+                if is_capacity_error(err):
+                    capacity_errors += 1
+                    log(f"{size} in {ad}: out of capacity; moving to next AD.")
+                    record_progress_status(f"{size} in {ad}: out of capacity")
+                    continue
+
                 if err.code == "LimitExceeded" or "limit" in (err.message or "").lower():
-                    # Quota partly used elsewhere? A smaller size may still fit.
-                    log(f"#{attempt} {size}: service limit exceeded")
-                    limit_hits += 1
-                    if limit_hits == len(SHAPE_CONFIGS):
-                        send_email(
-                            "OCI sniper stopped: limit exceeded",
-                            f"Every size was refused with a limit error:\n{err.message}\n\n"
-                            "You probably already use your free A1 quota on another instance.",
-                        )
-                        set_github_output("done", "true")
-                        return
+                    limit_errors += 1
+                    log(f"{size} in {ad}: OCI limit/quota rejected this configuration.")
+                    record_progress_status(f"{size} in {ad}: OCI limit/quota rejected")
                     continue
                 raise
 
             mask(inst.id)
-            log(f"Launch accepted with {size}! Waiting for RUNNING...")
-            record_progress_status(f"Launch accepted with {size}; waiting for RUNNING")
+            log(f"Launch accepted with {size} in {ad}! Waiting for RUNNING...")
+            record_progress_status(f"Launch accepted with {size} in {ad}; waiting for RUNNING")
             state = wait_until_running(compute, inst.id)
             if state in ("TERMINATED", "TERMINATING"):
-                log(f"Instance went to {state} (capacity reclaimed). Retrying.")
-                continue
+                log(f"Instance went to {state} (capacity reclaimed); ending this sweep.")
+                return
 
             ip = public_ip_of(compute, network, inst.id)
             mask(ip)
             ip_text = ip or "(not assigned yet - check the console)"
             log(f"SUCCESS: instance is {state}. Details sent by email (not logged).")
             record_progress_status(f"SUCCESS: instance is {state}")
+            update_progress(next_allowed_epoch=0, rate_limit_count=0, last_429_epoch=0)
             send_email(
                 "OCI instance created",
-                f"Your Oracle Cloud instance is ready.\n\n"
-                f"Name:      {DISPLAY_NAME}\n"
-                f"Shape:     {SHAPE} ({size} RAM)\n"
-                f"Region:    {OCI_CONFIG['region']}\n"
-                f"State:     {state}\n"
-                f"Public IP: {ip_text}\n"
-                f"OCID:      {inst.id}\n\n"
-                f"Connect:   ssh -i <your-private-key> ubuntu@{ip_text}\n"
-                f"(Oracle Linux images use the user 'opc' instead of 'ubuntu'.)\n\n"
-                f"The GitHub workflow will now disable itself.\n",
+                f"Your Oracle Cloud instance is ready.\\n\\n"
+                f"Name:      {DISPLAY_NAME}\\n"
+                f"Shape:     {SHAPE} ({size} RAM)\\n"
+                f"Region:    {OCI_CONFIG['region']}\\n"
+                f"AD:        {ad}\\n"
+                f"State:     {state}\\n"
+                f"Public IP: {ip_text}\\n"
+                f"OCID:      {inst.id}\\n\\n"
+                f"Connect:   ssh -i <your-private-key> ubuntu@{ip_text}\\n"
+                f"(Oracle Linux images use the user 'opc' instead of 'ubuntu'.)\\n",
             )
             set_github_output("done", "true")
             return
 
-        if time.time() + wait > deadline:
-            log(f"No capacity this run ({attempt} attempt(s)). Next scheduled run will retry.")
-            record_progress_status("No capacity this run; next scheduled run will retry")
-            return
-        time.sleep(wait)
+        if rate_limited:
+            break
+
+    if rate_limited:
+        return
+
+    if capacity_errors:
+        # Capacity is a host-side condition, not a reason to hammer OCI APIs.
+        delay = random.randint(600, 1200)
+        update_progress(
+            next_allowed_epoch=int(time.time() + delay),
+            latest_status=f"No capacity in sweep; next attempt after {delay}s",
+        )
+        log(
+            f"Sweep complete: {capacity_errors} capacity response(s), "
+            f"{limit_errors} quota response(s). Next sweep in {delay}s."
+        )
+        return
+
+    if limit_errors:
+        log(
+            f"Sweep complete: {limit_errors} quota/limit response(s); "
+            "no paid fallback will be attempted."
+        )
+        record_progress_status("OCI quota/limit rejected all tested free configurations")
+        send_telegram(
+            "OCI Sniper: free quota/limit blocked launch",
+            "Oracle rejected the configured Always Free A1 sizes with a quota/limit response. "
+            "No paid fallback was attempted. Check OCI quotas and existing A1 usage.",
+        )
+        return
+
+    log(f"Sweep complete after {attempt} launch request(s); no instance was created.")
 
 
 def main():
