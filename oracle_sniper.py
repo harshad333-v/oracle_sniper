@@ -125,8 +125,18 @@ SHAPE_CONFIGS = parse_shapes(env("SHAPE_CONFIGS", "2:12,2:6"))
 IS_FLEX = SHAPE.endswith(".Flex")
 if not IS_FLEX:
     SHAPE_CONFIGS = [(0, 0)]
-BOOT_VOLUME_GB = int(env("BOOT_VOLUME_GB", "100"))
+BOOT_VOLUME_GB = int(env("BOOT_VOLUME_GB", "150"))
 DISPLAY_NAME = env("DISPLAY_NAME", "free-arm-server")
+
+# Hard guardrails: this worker must never drift to a paid shape or configuration.
+if SHAPE != "VM.Standard.A1.Flex":
+    fail("Only VM.Standard.A1.Flex is permitted; paid/different shapes are disabled.")
+if SHAPE_CONFIGS != [(2.0, 12.0), (2.0, 6.0)]:
+    fail("Only SHAPE_CONFIGS=2:12,2:6 is permitted, in that priority order.")
+if BOOT_VOLUME_GB != 150:
+    fail("Only the approved 150 GB boot volume is permitted.")
+if OCI_CONFIG["region"] != "us-phoenix-1":
+    fail("This deployment is locked to Phoenix (us-phoenix-1).")
 OS_NAME = env("OS_NAME", "Canonical Ubuntu")
 OS_VERSION = env("OS_VERSION", "24.04")
 
