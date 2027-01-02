@@ -82,7 +82,7 @@ def env(name, default=None, required=False):
 
 
 def parse_shapes(raw):
-    """'2:12,1:6' -> [(2.0, 12.0), (1.0, 6.0)]"""
+    """'2:12,2:6' -> [(2.0, 12.0), (1.0, 6.0)]"""
     shapes = []
     try:
         for part in raw.split(","):
@@ -498,7 +498,7 @@ def run():
             update_progress(next_allowed_epoch=0, rate_limit_count=0, last_429_epoch=0)
             send_email(
                 "OCI instance created",
-                f"Your Oracle Cloud instance is ready.\\n\\n"
+                f"Your Oracle Cloud instance is ready.\n\\n"
                 f"Name:      {DISPLAY_NAME}\\n"
                 f"Shape:     {SHAPE} ({size} RAM)\\n"
                 f"Region:    {OCI_CONFIG['region']}\\n"
