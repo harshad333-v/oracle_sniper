@@ -353,6 +353,20 @@ def wait_until_running(compute, instance_id, timeout=600):
 
 
 def run():
+    # Check persisted global cooldown before making ANY OCI API request.
+    progress = {}
+    try:
+        with open(PROGRESS_FILE, "r", encoding="utf-8") as fh:
+            progress = json.load(fh)
+    except (OSError, ValueError, TypeError):
+        progress = {}
+    now = time.time()
+    next_allowed = float(progress.get("next_allowed_epoch", 0) or 0)
+    if next_allowed > now:
+        remaining = int(next_allowed - now)
+        log(f"Global launch cooldown active for another {remaining}s; making no OCI API requests.")
+        return
+
     identity = oci.identity.IdentityClient(OCI_CONFIG)
     compute = oci.core.ComputeClient(OCI_CONFIG)
     network = oci.core.VirtualNetworkClient(OCI_CONFIG)
@@ -392,20 +406,6 @@ def run():
         f"Home region {home_region} | {SHAPE} | sizes in priority order: {sizes} | "
         f"Availability domains: {len(ad_names)}"
     )
-
-    # Persist cooldown across worker subprocess restarts/cycles.
-    progress = {}
-    try:
-        with open(PROGRESS_FILE, "r", encoding="utf-8") as fh:
-            progress = json.load(fh)
-    except (OSError, ValueError, TypeError):
-        progress = {}
-    now = time.time()
-    next_allowed = float(progress.get("next_allowed_epoch", 0) or 0)
-    if next_allowed > now:
-        remaining = int(next_allowed - now)
-        log(f"Global launch cooldown active for another {remaining}s; making no OCI launch requests.")
-        return
 
     last_429 = float(progress.get("last_429_epoch", 0) or 0)
     rate_limit_count = int(progress.get("rate_limit_count", 0) or 0)
@@ -552,6 +552,27 @@ def main():
     try:
         run()
     except oci.exceptions.ServiceError as err:
+        if err.status == 429:
+            progress = {}
+            try:
+                with open(PROGRESS_FILE, "r", encoding="utf-8") as fh:
+                    progress = json.load(fh)
+            except (OSError, ValueError, TypeError):
+                progress = {}
+            count = int(progress.get("rate_limit_count", 0) or 0) + 1
+            last_429 = float(progress.get("last_429_epoch", 0) or 0)
+            if last_429 and time.time() - last_429 > 86400:
+                count = 1
+            base = min(60 * (2 ** min(count - 1, 4)), 900)
+            delay = int(base + random.uniform(5, 35))
+            update_progress(
+                rate_limit_count=count,
+                last_429_epoch=int(time.time()),
+                next_allowed_epoch=int(time.time() + delay),
+                latest_status=f"HTTP 429 from OCI API; global cooldown {delay}s",
+            )
+            log(f"HTTP 429 from OCI API; no further OCI calls for {delay}s.")
+            return
         hint = ""
         if err.status in (401, 404):
             hint = " (check OCI_USER_OCID / OCI_TENANCY_OCID / OCI_FINGERPRINT / OCI_PRIVATE_KEY and policies)"
