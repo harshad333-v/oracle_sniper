@@ -42,11 +42,11 @@ def send_hourly_progress(started_at):
     latest = progress.get("latest_status", "No launch result recorded yet")
     elapsed_hours = max(0, int((time.time() - started_at) // 3600))
     message = (
-        "Mumbai Oracle Sniper — 1-hour progress\n\n"
+        "Phoenix Oracle Sniper — 1-hour progress\n\n"
         f"Elapsed: {elapsed_hours} hour(s)\n"
         f"Total launch attempts: {attempts}\n"
         f"Latest status: {latest}\n"
-        "Monitoring and retrying with the existing Mumbai configuration."
+        "Monitoring Phoenix Always Free A1 configurations; no paid fallback."
     )
     request = Request(
         f"https://api.telegram.org/bot{token}/sendMessage",
@@ -105,7 +105,7 @@ def main():
 
     run_minutes = os.getenv("RUN_MINUTES", "4")
     retry_seconds = os.getenv("RETRY_INTERVAL_SECONDS", "60")
-    cooldown = int(os.getenv("COOLDOWN_SECONDS", "60"))
+    cooldown = int(os.getenv("COOLDOWN_SECONDS", "300"))
 
     env = os.environ.copy()
     env["RUN_MINUTES"] = run_minutes
