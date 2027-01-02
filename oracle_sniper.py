@@ -90,7 +90,7 @@ def parse_shapes(raw):
                 ocpus, mem = part.strip().split(":")
                 shapes.append((float(ocpus), float(mem)))
     except ValueError:
-        fail("SHAPE_CONFIGS must look like '2:12,1:6'")
+        fail("SHAPE_CONFIGS must be exactly '2:12,2:6'")
     if not shapes:
         fail("SHAPE_CONFIGS is empty")
     return shapes
@@ -102,7 +102,7 @@ OCI_CONFIG = {
     "tenancy": TENANCY,
     "fingerprint": env("OCI_FINGERPRINT", required=True),
     "key_content": env("OCI_PRIVATE_KEY", required=True),
-    "region": env("OCI_REGION", "ap-mumbai-1"),
+    "region": env("OCI_REGION", "us-phoenix-1"),
 }
 if env("OCI_KEY_PASSPHRASE"):
     OCI_CONFIG["pass_phrase"] = env("OCI_KEY_PASSPHRASE")
@@ -113,13 +113,13 @@ if "PRIVATE KEY" in SSH_PUBLIC_KEY or not SSH_PUBLIC_KEY.startswith(("ssh-", "ec
     fail("SSH_PUBLIC_KEY must be the contents of your .pub file (starts with 'ssh-rsa'). "
          "It looks like a private key was pasted - never use the private key here.")
 
-# Reuse the already-verified hermes-vcn public subnet unless explicitly overridden.
+# Require an explicitly configured subnet from the Phoenix home region.
 SUBNET_OCID = env("OCI_SUBNET_OCID")
 IMAGE_OCID = env("OCI_IMAGE_OCID")                    # auto-detected if empty
 AVAILABILITY_DOMAIN = env("OCI_AVAILABILITY_DOMAIN")  # auto-detected if empty
 
 SHAPE = env("SHAPE", "VM.Standard.A1.Flex")
-# Tried in order on every attempt: biggest free size first, then smaller ones.
+# Try the preferred 2:12 size first, then the 2:6 fallback.
 SHAPE_CONFIGS = parse_shapes(env("SHAPE_CONFIGS", "2:12,2:6"))
 # Fixed shapes (e.g. VM.Standard.E2.1.Micro) take no size; try them once per attempt.
 IS_FLEX = SHAPE.endswith(".Flex")
