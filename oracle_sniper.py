@@ -367,9 +367,9 @@ def run():
         log(f"Global launch cooldown active for another {remaining}s; making no OCI API requests.")
         return
 
-    identity = oci.identity.IdentityClient(OCI_CONFIG)
-    compute = oci.core.ComputeClient(OCI_CONFIG)
-    network = oci.core.VirtualNetworkClient(OCI_CONFIG)
+    identity = oci.identity.IdentityClient(OCI_CONFIG, retry_strategy=NO_RETRY)
+    compute = oci.core.ComputeClient(OCI_CONFIG, retry_strategy=NO_RETRY)
+    network = oci.core.VirtualNetworkClient(OCI_CONFIG, retry_strategy=NO_RETRY)
 
     # Always Free A1 capacity is only available in the tenancy home region.
     subscriptions = identity.list_region_subscriptions(TENANCY).data
