@@ -46,11 +46,11 @@ Run exactly one Coolify replica to avoid concurrent launch attempts.
 
 ## Important current-code limitations
 
-The OCI launcher currently auto-selects the first availability domain and
-selects a public subnet with a public IP. This deployment package does not
-silently change those network semantics. If private networking is required,
-configure a private subnet with NAT egress and update/test the OCI VNIC selection
-before enabling the worker.
+The launcher rotates through every availability domain returned by OCI.
+It requires OCI_SUBNET_OCID and verifies that the subnet is AVAILABLE in the
+configured region. The current VNIC configuration still requests a public IP;
+if private networking is required, configure and test private-subnet/NAT
+VNIC settings before enabling the worker.
 
 The current SSH_PUBLIC_KEY setting is supplied externally. This deployment
 does not yet generate and rotate a fresh SSH key pair per successful new VM.
