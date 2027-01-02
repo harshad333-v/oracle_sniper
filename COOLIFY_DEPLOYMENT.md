@@ -19,17 +19,29 @@ Add these in Coolify as secrets:
 - OCI_PRIVATE_KEY
 - SSH_PUBLIC_KEY
 
-Set OCI_REGION=ap-mumbai-1, SHAPE=VM.Standard.A1.Flex,
-SHAPE_CONFIGS=2:12,1:6, BOOT_VOLUME_GB=150 and DISPLAY_NAME as desired.
+Set OCI_REGION=us-phoenix-1 only if Phoenix is the tenancy home region.
+Set OCI_SUBNET_OCID to a subnet OCID in that same region. Set SHAPE=VM.Standard.A1.Flex,
+SHAPE_CONFIGS=2:12,2:6, BOOT_VOLUME_GB=150 and DISPLAY_NAME as desired.
+
+The launcher verifies the tenancy home region before launching. It tries
+2 OCPU/12 GB in every AD first, then 2 OCPU/6 GB in every AD. It never
+changes shape family or attempts paid capacity. The fallback is still subject
+to remaining Always Free A1 OCPU, memory and block-volume allowances.
+
+HTTP 429 stops the current sweep and persists a global exponential cooldown
+(up to 15 minutes, with jitter) before any further OCI API requests. Capacity
+errors are handled separately with a randomized 10–20 minute cooldown.
 
 For Telegram notifications set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID.
 SMTP variables are optional; Telegram and email are independent.
 
 ## Runtime behaviour
 
-The worker launches the existing one-shot script in a four-minute retry window,
-then waits one minute before starting another cycle. The OCI script continues
-to check for an existing non-terminated instance before attempting a launch.
+The worker runs one controlled launch sweep per cycle and waits five minutes
+between cycles. The launcher checks for an existing non-terminated instance,
+then tries all configured sizes across all availability domains. A 429 stops
+the sweep and persists a global exponential cooldown; capacity exhaustion
+persists a separate randomized cooldown.
 Run exactly one Coolify replica to avoid concurrent launch attempts.
 
 ## Important current-code limitations
